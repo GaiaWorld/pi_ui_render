@@ -37,7 +37,7 @@ use crate::{
         calc::{EntityKey, Quad, WorldMatrix}, draw_obj::{DynTargetType, FboInfo, InstanceIndex}, pass_2d::{CacheTarget, Camera, Draw2DList, DrawElement, ParentPassId, PostProcess, PostProcessInfo, RenderTarget, RenderTargetCache, ScreenTarget}, user::{Aabb2, AsImage, RenderTargetType, Viewport}
     }, resource::{
         RenderContextMarkType, draw_obj::{InstanceContext, RenderState, TargetCacheMgr}
-    }, shader1::batch_meterial::{CameraBind, UvUniform}, system::base::pass::pass_life::set_invaild
+    }, shader1::batch_meterial::{CameraBind, UvUniform, UvUniformMut}, system::base::pass::pass_life::set_invaild
 };
 use crate::components::pass_2d::IsSteady;
 
@@ -1560,56 +1560,62 @@ fn compare_target(
 	// if !node.is_null() {
 	// 	log::warn!("input============{:?}", (node, target.is_some()));
 	// }
+	// 选择一个有效的实例范围：优先使用透明实例，没有透明实例时使用不透明实例。
+	// InstanceIndex 的 opacity/transparent 只是实例 buffer 中的一段连续区间。
 	let index = if instance_index.transparent.is_null() {
 		&instance_index.opacity
 	} else {
 		&instance_index.transparent
 	};
+	// has_instance 表示这段区间里确实至少有一个可渲染实例：
+	// start 不是 Null，且 end > start。为 false 时没有实例数据可以写 UV。
 	let has_instance = !index.start.is_null() && index.end > index.start;
 	if let Some(target) = &target {
-		// 旧的fbo输出与新的不同， 需要重新设置uv
-		// 旧的fbo输出与新的不同， 需要重新设置uv
-		let mut is_set_uv = false;
+		// 比较最终 uv， 不同才更新实例数据， 避免无意义的显卡上传。
+		// target_changed 只在没有实例、无法写 UV 时用于决定是否 rebatch；
+		// 有实例时 UV 是否更新只看 old_uv 和新 uv 的比较结果。
+		let mut target_changed = false;
 		if let Some(fbo) = &out_target.0 {
-			if !Share::ptr_eq(&fbo.target().colors[0].0 , &target.target().colors[0].0) {
+			if !Share::ptr_eq(&fbo.target().colors[0].0, &target.target().colors[0].0) {
 				instance_context.rebatch = true; // 设置rebatch为true， 使得后续重新进行批处理
-				// is_set_uv = true; // TODO ， 现阶段有些情况， 设置过uv， 但实例被释放，之后被其他实例占用， 但out_target没有被清理， 导致uv比较可能相等， 后续不能重置uv， 需要优化（设置uv要更新数据到显卡， 性能不好）
+				target_changed = true;
 			}
-			let rect1 = fbo.uv_box();
-			let rect2 = target.uv_box();
-			if rect1 != rect2 {
-				is_set_uv = true;
+			if fbo.rect_normalize() != target.rect_normalize() {
+				target_changed = true;
 			}
-			// if !node.is_null() {
-			// 	log::warn!("input1============{:?}", (node, has_instance, rect1, rect2, is_set_uv,
-			// 		!Share::ptr_eq(&fbo.target().colors[0].0 , &target.target().colors[0].0)));
-			// }
 		} else {
 			instance_context.rebatch = true; // 设置rebatch为true， 使得后续重新进行批处理
-			is_set_uv = true;
+			target_changed = true;
 		}
-		if is_set_uv {
-			if has_instance {
-				// uv变化，设置uv, 之前使用的uv， 总是向内移动了0.5个像素， 但渲染结果存在缺损， 因此改为不向内移动， 使用真实的uv
-				let mut uv_box = target.rect_normalize();
-				let rect = target.rect().size();
-				let (t_w, t_h) = (target.target().width, target.target().height);
-				let (w, h) = (rect.width as f32 / t_w as f32, rect.height as f32 / t_h as f32);
-				// 修正uv， 渲染目标宽高一定是整数， 但真实的渲染区域尺寸不一定， 修正到精确的渲染区域
-				if let Some(render_target) = render_target {
-					let mins = &render_target.accurate_bound_box.mins; 
-					let maxs = &render_target.accurate_bound_box.maxs; 
-					uv_box[0] += mins.x * w;
-					uv_box[1] += mins.y * h;
-					uv_box[2] += maxs.x * w;
-					uv_box[3] += maxs.y * h;
-
-					log::debug!("set uv, instance_index: {:?}, rect_normalize: {:?}, uv_box: {:?}, taregt_rect{:?}, accurate_bound_box: {:?}, target_id: {:?}", instance_index, target.rect_normalize(), uv_box, target.rect(), &render_target.accurate_bound_box, target.target().colors[0].0.id, );
-				}
-				instance_context.instance_data.instance_data_mut(index.start).set_data(&UvUniform(uv_box.as_slice()));
-			} else {
-				instance_context.rebatch = true; // 设置rebatch为true， 使得后续重新进行批处理
+		// 有实例数据时才计算并写入最终 UV；没有实例时不能 set_data。
+		if has_instance {
+			// 计算最终 uv：rect_normalize 加上 accurate_bound_box 的亚像素修正
+			let mut uv_box = target.rect_normalize();
+			let rect = target.rect().size();
+			let (t_w, t_h) = (target.target().width, target.target().height);
+			let (w, h) = (rect.width as f32 / t_w as f32, rect.height as f32 / t_h as f32);
+			if let Some(render_target) = render_target {
+				let mins = &render_target.accurate_bound_box.mins;
+				let maxs = &render_target.accurate_bound_box.maxs;
+				uv_box[0] += mins.x * w;
+				uv_box[1] += mins.y * h;
+				uv_box[2] += maxs.x * w;
+				uv_box[3] += maxs.y * h;
 			}
+			let mut old_uv = [0.0f32; 4];
+			let instance_data = &mut instance_context.instance_data;
+			{
+				let data = instance_data.instance_data_mut(index.start);
+				data.get_data(&mut UvUniformMut(&mut old_uv));
+			}
+			if old_uv != uv_box {
+				instance_data
+					.instance_data_mut(index.start)
+					.set_data(&UvUniform(uv_box.as_slice()));
+				log::debug!("set uv, instance_index: {:?}, old_uv: {:?}, rect_normalize: {:?}, uv_box: {:?}, target_rect: {:?}, accurate_bound_box: {:?}, target_id: {:?}", instance_index, old_uv, target.rect_normalize(), uv_box, target.rect(), render_target.map(|r| &r.accurate_bound_box), target.target().colors[0].0.id);
+			}
+		} else if target_changed {
+			instance_context.rebatch = true; // 设置rebatch为true， 使得后续重新进行批处理
 		}
 	} else if out_target.0.is_some() {
 		// 旧的fbo存在， 新的fbo不存在，设置rebatch为true， 使得后续重新进行批处理

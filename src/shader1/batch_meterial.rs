@@ -136,6 +136,20 @@ pub struct ColorUniform<'a>(pub &'a [f32]);
 pub struct UvUniform<'a>(pub &'a [f32]);
 
 #[derive(Uniform, Debug)]
+#[uniform(offset(144), len(16), bind(MeterialBind))]
+pub struct UvUniformMut<'a>(pub &'a mut [f32]);
+
+impl<'a> GetBuffer for UvUniformMut<'a> {
+	fn get_data(&mut self, index: u32, buffer: &[u8]) {
+		let len = self.0.len() * 4;
+		unsafe {
+			buffer.as_ptr().add(index as usize + self.offset() as usize)
+				.copy_to_nonoverlapping(self.0.as_mut_ptr() as *mut u8, len);
+		};
+	}
+}
+
+#[derive(Uniform, Debug)]
 #[uniform(offset(160), len(16), bind(MeterialBind))]
 pub struct StrokeColorUniform<'a>(pub &'a [f32]);
 
