@@ -351,7 +351,7 @@ impl Node for Pass2DNode {
 			if parent_pass2d_id.0.is_null() && RenderTargetType::Screen == last_rt_type {
 				// 需要渲染到屏幕的根节点， 不需要分配fbo
 				return Ok(())
-			} else if let Some(input_fbo) = is_only_one_pass(from, &mut param.query_out, &param.instance_draw, &list0.instance_range, (render_target.bound_box.maxs.x - render_target.bound_box.mins.x) as u32, (render_target.bound_box.maxs.x - render_target.bound_box.mins.x) as u32) {
+			} else if let Some(input_fbo) = is_only_one_pass(from, &mut param.query_out, &param.instance_draw, &list0.instance_range, (render_target.bound_box.maxs.x - render_target.bound_box.mins.x) as u32, (render_target.bound_box.maxs.y - render_target.bound_box.mins.y) as u32) {
 				log::debug!("is_only_one_pass================={:?}", pass2d_id);
 				// 如果只有一个输入，并且draw2dList中也只存在一个渲染对象(该渲染对象一定是将输入fb拷贝到目标上)
 				// 此时， 可直接将输入作为输出
