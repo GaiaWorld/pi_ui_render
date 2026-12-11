@@ -1521,10 +1521,14 @@ impl Node for CustomCopyNode {
 		}
 
 		if let Ok((mut out_target, render_target, instance_index)) = param.0.get_mut(self.0) {
+			// 后处理节点输出缺失时（典型场景：pass2d 缓存命中，后处理被跳过，effect 节点输出 None），
+			// 回退到 pass2d 自身的 RenderTarget。缓存命中时 pass2d 的 RenderTarget.target 即为缓存的后处理结果，
+			// 直接使用它拷贝，避免下游因 target=None 被 set_invaild(true) 而整块消失。
+			let effective = target.clone().or_else(|| render_target.and_then(|rt| rt.target.clone()));
 			// 比较target是否发生改变， 如果发生改变， 需要重新批处理
-			compare_target(&target, out_target.bypass_change_detection(), render_target, instance_index, &mut param.1);
+			compare_target(&effective, out_target.bypass_change_detection(), render_target, instance_index, &mut param.1);
 			
-			out_target.0 = target.as_ref().map(|r| {Share::new(r.downgrade())});
+			out_target.0 = effective.as_ref().map(|r| {Share::new(r.downgrade())});
 		}
 		log::debug!("custom build=================entity: {:?}, id: {:?}, from: {:?}, has_target: {:?}", &self.0, _id, _from, &target.is_some());
 		Ok(())
