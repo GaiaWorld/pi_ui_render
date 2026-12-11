@@ -14,7 +14,7 @@ use pi_assets::{
     asset::{GarbageEmpty, Handle},
     mgr::AssetMgr,
 };
-use pi_bevy_asset::ShareAssetMgr;
+use pi_bevy_asset::{Allocator, AssetConfig, AssetDesc, ShareAssetMgr};
 use pi_bevy_render_plugin::PiRenderDevice;
 use pi_render::{
     components::view::target_alloc::DEPTH_TEXTURE,
@@ -31,7 +31,7 @@ use crate::{
         pass_2d::ScreenTarget,
         user::{Matrix4, Point2},
     },
-    resource::draw_obj::{CommonSampler, PipelineState, Program, UnitQuadBuffer},
+    resource::draw_obj::{CommonSampler, PipelineState, Program, TextureFrameBindGroup, UnitQuadBuffer},
     utils::tools::{calc_float_hash, calc_hash},
 };
 use crate::prelude::UiStage;
@@ -67,6 +67,26 @@ impl Plugin for UiShaderPlugin {
             60 * 1024 * 1024,
             3 * 60 * 1000,
         )));
+
+        let texture_frame_bind_groups = {
+            let allocator = app.world.get_single_res::<Allocator>().unwrap();
+            let asset_config = app.world.get_single_res::<AssetConfig>().unwrap();
+            let default_cfg = AssetDesc {
+                ref_garbage: false,
+                min: 2,
+                weight: 1,
+                timeout: 10_000,
+            };
+            let mut allocator = Allocator::clone(allocator);
+            ShareAssetMgr::<TextureFrameBindGroup>::new_with_config(
+                GarbageEmpty(),
+                &default_cfg,
+                &asset_config,
+                &mut allocator,
+            )
+        };
+        app.world.insert_single_res(texture_frame_bind_groups);
+
         app.world.init_single_res::<UnitQuadBuffer>();
         app
 			// .init_single_res::<Shaders>()

@@ -1109,7 +1109,7 @@ fn batch_pass(
 								// println!("split_by_texture=======node_entity:{:?}, draw_entity:{:?}, {:?}, {:?}", node_entity, draw_entity,  ui_texture.id, a.1);
 							// }
 							log::debug!("ByFrame======draw_entity: {:?}, frame: {:?}", &draw_entity, ui_texture.texture().texture);
-							split_by_texture = Some((group.clone(), &query.common_sampler.default));
+							split_by_texture = Some((group.group.clone(), &query.common_sampler.default));
 
 							if ui_texture.frame().is_none() {
 								is_single_texture = true;

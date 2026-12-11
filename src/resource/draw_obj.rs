@@ -1,12 +1,12 @@
 //! 与DrawObject相关的资源
-use std::{collections::hash_map::Entry, hash::Hash, marker::PhantomData, num::NonZeroU32, borrow::Cow};
+use std::{collections::hash_map::Entry, hash::{Hash, Hasher}, marker::PhantomData, num::NonZeroU32, borrow::Cow};
 
 use crossbeam::queue;
 use naga::Range;
 use pi_hal::texture::ImageTexture;
 use pi_world::prelude::{FromWorld, World, Entity};
 use ordered_float::NotNan;
-use pi_assets::{asset::Handle, homogeneous::HomogeneousMgr, mgr::AssetMgr};
+use pi_assets::{asset::{Asset, Handle, Size}, homogeneous::HomogeneousMgr, mgr::AssetMgr};
 use pi_atom::Atom;
 use pi_bevy_asset::ShareAssetMgr;
 use pi_bevy_render_plugin::{NodeId, PiRenderDevice, PiRenderQueue};
@@ -85,6 +85,40 @@ impl BatchTextureItem {
     // }
 }
 
+#[derive(Clone, Debug)]
+pub struct TextureFrameBindGroupKey {
+    pub view: Share<wgpu::TextureView>,
+}
+
+impl Hash for TextureFrameBindGroupKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (&*self.view as *const TextureView as usize).hash(state);
+    }
+}
+
+impl PartialEq for TextureFrameBindGroupKey {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(&*self.view, &*other.view)
+    }
+}
+
+impl Eq for TextureFrameBindGroupKey {}
+
+#[derive(Debug)]
+pub struct TextureFrameBindGroup {
+    pub group: Share<wgpu::BindGroup>,
+}
+
+impl Size for TextureFrameBindGroup {
+    fn size(&self) -> usize {
+        1
+    }
+}
+
+impl Asset for TextureFrameBindGroup {
+    type Key = TextureFrameBindGroupKey;
+}
+
 // 批处理纹理
 pub struct BatchTexture {
 	// max_bind: usize,
@@ -101,13 +135,13 @@ pub struct BatchTexture {
 	pub(crate) default_sampler: wgpu::Sampler,
 	default_texture_group: Share<wgpu::BindGroup>,
     default_texture_array_group: Share<wgpu::BindGroup>,
-    texture_array_groups: XHashMap<(usize/*ImageTexture指针*/, u8), Share<wgpu::BindGroup>>,
+    texture_frame_bind_groups: ShareAssetMgr<TextureFrameBindGroup>,
     fbo_groups: XHashMap<(KeyData, u64/*sampler描述hash*/), Share<wgpu::BindGroup>>,
 }
 
 impl BatchTexture {
 	const BINDING_COUNT: u32 = 1;
-	pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, texture_frame_bind_groups: ShareAssetMgr<TextureFrameBindGroup>) -> Self {
 		let mut entry = Vec::with_capacity(Self::BINDING_COUNT as usize);
 		for i in 0..Self::BINDING_COUNT {
 			entry.push(wgpu::BindGroupLayoutEntry {
@@ -210,7 +244,7 @@ impl BatchTexture {
 			default_sampler: sampler,
 			default_texture_group: default_texture_group,
             default_texture_array_group: default_texture_array_group,
-            texture_array_groups: Default::default(),
+            texture_frame_bind_groups,
             fbo_groups: Default::default(),
 			// common_sampler: CommonSampler::new(device),
 		};
@@ -218,31 +252,37 @@ impl BatchTexture {
 	}
 
     /// 纹理数组的BindGroup
-    pub fn texture_array_group(&mut self, texture: &Handle<ImageTextureFrame>, device: &wgpu::Device) -> Share<wgpu::BindGroup> {
-        match self.texture_array_groups.entry((texture.texture() as *const ImageTexture as usize, texture.coord())) {
-            Entry::Occupied(occupied_entry) => occupied_entry.get().clone(),
-            Entry::Vacant(vacant_entry) => {
-                let entrys = [
-                    BindGroupEntry {
-                        binding: 0 as u32,
-                        resource: wgpu::BindingResource::TextureView(&texture.view) ,
-                    },
-                    BindGroupEntry {
-                        binding: 1 as u32,
-                        resource: wgpu::BindingResource::Sampler(&self.default_sampler) ,
-                    }
-                ];
-              
-                
-                let group = Share::new(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("batch texture bindgroup"),
-                    layout: &self.group_layout_array, //&self.group_layouts[self.temp_textures.len() - 1],
-                    entries: entrys.as_slice(),
-                }));
-                vacant_entry.insert(group).clone()
-                // vacant_entry
-            },
+    pub fn texture_array_group(&mut self, texture: &Handle<ImageTextureFrame>, device: &wgpu::Device) -> Handle<TextureFrameBindGroup> {
+        let key = TextureFrameBindGroupKey { view: texture.view.clone() };
+        if let Some(group) = self.texture_frame_bind_groups.get(&key) {
+            return group;
         }
+
+        let entrys = [
+            BindGroupEntry {
+                binding: 0 as u32,
+                resource: wgpu::BindingResource::TextureView(&texture.view),
+            },
+            BindGroupEntry {
+                binding: 1 as u32,
+                resource: wgpu::BindingResource::Sampler(&self.default_sampler),
+            }
+        ];
+
+        let group = Share::new(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("batch texture bindgroup"),
+            layout: &self.group_layout_array,
+            entries: entrys.as_slice(),
+        }));
+        let asset = TextureFrameBindGroup { group };
+        let group = match self.texture_frame_bind_groups.insert(key.clone(), asset) {
+            Ok(group) => group,
+            Err(_) => self
+                .texture_frame_bind_groups
+                .get(&key)
+                .expect("TextureFrameBindGroup wait state has no value"),
+        };
+        group
     }
 
     fn texture_group(view: &TextureView, sampler: &Sampler, group_layout: &wgpu::BindGroupLayout, name: &'static str, device: &wgpu::Device) -> Share<wgpu::BindGroup> {
@@ -642,6 +682,13 @@ impl FromWorld for InstanceContext {
 		let world1 = world.unsafe_world();
         let device = world1.get_single_res::<PiRenderDevice>().unwrap();
         let queue = world1.get_single_res::<PiRenderQueue>().unwrap();
+        let texture_frame_bind_groups = ShareAssetMgr(
+            world1
+                .get_single_res::<ShareAssetMgr<TextureFrameBindGroup>>()
+                .expect("InstanceContext need TextureFrameBindGroup AssetMgr")
+                .0
+                .clone(),
+        );
         let mut world2 = world.unsafe_world();
         let group_center = world2.get_single_res_mut::<GroupAlloterCenter>().unwrap();
 
@@ -652,7 +699,7 @@ impl FromWorld for InstanceContext {
             usage: wgpu::BufferUsages::VERTEX,
         });
 
-		let batch_texture = BatchTexture::new(&**device, &**queue);
+		let batch_texture = BatchTexture::new(&**device, &**queue, texture_frame_bind_groups);
 
 
         let limits = group_center.limits();

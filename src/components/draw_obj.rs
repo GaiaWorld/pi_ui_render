@@ -4,7 +4,7 @@ use std::{hash::{Hash, Hasher}, ops::Range};
 
 
 use crate::resource::{
-    draw_obj::{PipelineStateWithHash, ProgramMetaInner, VertexBufferLayoutWithHash},
+    draw_obj::{PipelineStateWithHash, ProgramMetaInner, TextureFrameBindGroup, VertexBufferLayoutWithHash},
     RenderObjType,
 };
 use pi_assets::asset::Handle;
@@ -310,7 +310,7 @@ pub struct FboInfo {
 pub enum InstanceSplit {
 	// ByTexture(Handle<AssetWithId<TextureRes>>),
 	ByFrame(Handle<ImageTextureFrame>),
-	ByFrameGroup(Handle<ImageTextureFrame>, Share<wgpu::BindGroup>),
+	ByFrameGroup(Handle<ImageTextureFrame>, Handle<TextureFrameBindGroup>),
 	ByCross(Entity, bool), // 交叉渲染， 表示该节点的渲染为一个外部系统的渲染， bool表示是否用运行图的方式渲染（如果是false，则为外部渲染为一个fbo，gui内部需要将其作为渲染对象渲染）
 	ByFbo(Option<ShareTargetView>),
 	ByEntity(Entity), // asimageurl功能需要
@@ -433,6 +433,7 @@ impl GetInstanceSplit for BackgroundImageTexture {
 			}),
 			None => None,
 		}
+		
 	}
 }
 
