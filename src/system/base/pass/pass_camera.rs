@@ -729,20 +729,19 @@ pub fn calc_pass_active(
                 camera.is_render_to_parent = false;
             } else {
                 while let Ok((c1, p1, pp1, _)) = q1.get(parent_pass.0) {
-                    if !p1.has_effect() {
+                    // 没有后处理效果的中间容器直接画进上层同一个目标，跳过继续往上找；
+                    // 但到达根时就停下（根本身是合法的渲染边界，不能因为没 effect 被跳过，
+                    // 否则整条父链都没 effect 时 while 会走空，旧的 is_render_to_parent=false 被保留，
+                    // 进而被 set_invaild 打 Invalid 导致节点整块消失）。
+                    if !p1.has_effect() && !pp1.0.is_null() {
                         parent_pass = pp1;
                         continue;
                     }
 
                     camera.is_render_to_parent = c1.is_render_own;
-                    // log::debug!("set======{:?}", (node, parent_pass.0.0, graph_id.0, camera.is_render_to_parent, camera.is_render_own, c1.is_render_own, ));
                     camera.is_render_own = camera.is_render_own && c1.is_render_own;
-                    // if !camera.is_render_own {
-                    //     log::debug!("camera.is_render_own= false================={:?}", (node, parent_pass.0.0, camera.is_render_own, c1.is_render_own));
-                    // }
                     break;
-                    
-                } 
+                }
             }
             // log::debug!("set_enable======{:?}", (node, graph_id.0, camera.is_render_to_parent, camera.is_render_own ));
             if old_is_render_to_parent != camera.is_render_to_parent {
